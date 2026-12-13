@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TG Forwarder Hub — GitHub Actions Control</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <style>
+    body { background-color: #020617; color: #F8FAFC; font-family: system-ui, -apple-system, sans-serif; margin: 0; }
+    .panel { background: #0E1223; border: 1px solid rgba(51, 65, 85, 0.7); }
+    .panel-muted { background: #1A1E2F; border: 1px solid rgba(51, 65, 85, 0.55); }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #020617; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+  </style>
+</head>
+<body class="min-h-screen p-3 sm:p-5 lg:p-6">
+  <div id="app" class="max-w-6xl mx-auto space-y-4">
+
+    <!-- Toast -->
+    <div v-if="toast.visible"
+         class="fixed top-4 right-4 z-50 max-w-sm px-4 py-3 rounded-xl shadow-2xl border flex items-center gap-3 text-xs font-medium"
+         :class="toast.type === 'error' ? 'bg-red-950/95 border-red-500/60 text-red-100' : 'bg-emerald-950/95 border-emerald-500/60 text-emerald-100'">
+      <i :class="toast.type === 'error' ? 'fa-solid fa-circle-exclamation text-red-400' : 'fa-solid fa-circle-check text-emerald-400'"></i>
+      <span class="flex-1">{{ toast.message }}</span>
+      <button @click="toast.visible = false" class="text-slate-400 hover:text-white cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+
+    <!-- Google Auth Gate -->
+    <div v-if="!googleUser" class="min-h-[80vh] flex items-center justify-center p-4">
+      <div class="panel max-w-md w-full rounded-2xl p-6 space-y-5 border border-slate-700/80 shadow-2xl">
+        <div class="flex items-center gap-3 border-b border-slate-800 pb-4">
+          <div class="w-10 h-10 rounded-xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-blue-400 text-lg">
+            <i class="fa-brands fa-google"></i>
+          </div>
+          <div>
+            <h1 class="text-base font-bold text-white">TG Forwarder Hub</h1>
+            <p class="text-xs text-slate-400">Вход разрешён только для <span class="font-mono text-slate-200">{{ allowedEmail }}</span></p>
+          </div>
+        </div>
+
+        <div class="space-y-2 text-xs">
+          <label class="block text-slate-400">Google OAuth Client ID (из Google Cloud Console):</label>
+          <div class="flex gap-2">
+            <input v-model="googleClientId" placeholder="1234567890-xxxx.apps.googleusercontent.com"
+                   class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono text-xs text-slate-100">
+            <button @click="applyGoogleClientId"
+                    class="cursor-pointer px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold shrink-0">
+              OK
+            </button>
+          </div>
+          <p class="text-[11px] text-slate-500">
+            В Google Cloud Console укажите домен вашего GitHub Pages в <em>Authorized JavaScript origins</em>.
+          </p>
+        </div>
+
+        <div class="pt-2 flex flex-col items-center gap-2">
+          <div id="google-signin-btn"></div>
+          <p v-if="authError" class="text-xs text-red-400 text-center">{{ authError }}</p>
+        </div>
+      </div>
+    </div>
+
+    <template v-else>
+    <!-- Header -->
+    <header class="panel rounded-2xl px-5 py-4 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
+      <div class="flex items-center gap-3.5">
+        <div class="w-10 h-10 rounded-xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400 text-lg">
+          <i class="fa-brands fa-github"></i>
+        </div>
+        <div>
+          <h1 class="text-lg font-bold text-white">TG Forwarder Hub · GitHub Actions</h1>
+          <p class="text-xs text-slate-400">Управление каналами, regex-заменами, спинтаксом и ежедневным cron</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2.5">
+        <button @click="showGhModal = true"
+                class="cursor-pointer px-3.5 py-2 rounded-xl text-xs font-medium panel-muted hover:bg-slate-800 text-slate-200 flex items-center gap-2">
+          <i class="fa-solid fa-plug" :class="ghConnected ? 'text-emerald-400' : 'text-amber-400'"></i>
+          <span>{{ gh.repo ? gh.repo : 'Подключить GitHub' }}</span>
+        </button>
+
+        <button @click="loadFromGithub" :disabled="loading"
+                class="cursor-pointer px-3.5 py-2 rounded-xl text-xs font-medium panel-muted hover:bg-slate-800 text-slate-200 flex items-center gap-2">
+          <i class="fa-solid fa-rotate" :class="{'fa-spin': loading}"></i> Загрузить
+        </button>
+
+        <button @click="triggerWorkflowNow" :disabled="triggering"
+                class="cursor-pointer px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-2">
+          <i class="fa-solid fa-play" :class="{'fa-spin': triggering}"></i> Запустить сейчас
+        </button>
+
+        <button @click="saveToGithub" :disabled="saving"
+                class="cursor-pointer px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white flex items-center gap-2">
+          <i class="fa-solid fa-cloud-arrow-up"></i> {{ saving ? 'Сохранение...' : 'Сохранить в GitHub' }}
+        </button>
+
+        <button @click="logoutGoogle" title="Выйти из Google-аккаунта"
+                class="cursor-pointer px-3 py-2 rounded-xl text-xs font-medium panel-muted hover:bg-red-950/50 hover:text-red-300 text-slate-300 flex items-center gap-1.5">
+          <i class="fa-solid fa-right-from-bracket"></i>
+          <span class="hidden sm:inline">{{ googleUser.email }}</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Tabs -->
+    <nav class="panel rounded-2xl p-2 flex items-center gap-2 overflow-x-auto">
+      <button v-for="(p, idx) in config.projects" :key="p.id"
+              @click="selectProjectTab(idx)"
+              class="cursor-pointer px-3.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap flex items-center gap-2 border"
+              :class="mainTab === 'project' && activeProjectTab === idx
+                ? 'bg-blue-600/20 border-blue-500/60 text-white'
+                : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'">
+        <span class="w-2 h-2 rounded-full" :class="p.enabled ? 'bg-emerald-400' : 'bg-slate-600'"></span>
+        <span class="font-semibold">{{ p.name || 'Проект #' + (idx + 1) }}</span>
+        <span v-if="p.target_channel" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-400">{{ p.target_channel }}</span>
+      </button>
+
+      <button @click="addNewProject"
+              class="cursor-pointer px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-400 border border-emerald-500/30 whitespace-nowrap flex items-center gap-1.5">
+        <i class="fa-solid fa-plus"></i> Новый проект
+      </button>
+
+      <div class="flex-1"></div>
+
+      <button @click="mainTab = 'cron'"
+              class="cursor-pointer px-3.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap flex items-center gap-2 border"
+              :class="mainTab === 'cron'
+                ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200'
+                : 'panel-muted text-slate-300 hover:text-white'">
+        <i class="fa-solid fa-clock text-indigo-400"></i>
+        <span>Cron & Боты</span>
+      </button>
+    </nav>
+
+    <!-- PROJECT TAB -->
+    <template v-if="mainTab === 'project' && currentProject">
+      <div class="panel rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div class="flex-1 w-full">
+          <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">ID: {{ currentProject.id }}</span>
+          <input v-model="currentProject.name" type="text" placeholder="Название проекта..."
+                 class="mt-1.5 w-full sm:w-96 block bg-slate-950/80 border border-slate-700 rounded-xl px-3.5 py-2 text-sm font-semibold text-white focus:outline-none focus:border-blue-500">
+        </div>
+        <div class="flex items-center gap-3">
+          <label class="flex items-center gap-2 cursor-pointer select-none px-3 py-1.5 rounded-xl panel-muted">
+            <span class="text-xs" :class="currentProject.enabled ? 'text-emerald-400' : 'text-slate-400'">{{ currentProject.enabled ? 'Включён' : 'Пауза' }}</span>
+            <input type="checkbox" v-model="currentProject.enabled" class="accent-emerald-500 w-4 h-4">
+          </label>
+          <button v-if="config.projects.length > 1" @click="deleteProject(activeProjectTab)"
+                  class="cursor-pointer px-3 py-2 rounded-xl text-slate-400 hover:text-red-400 hover:bg-red-500/10 text-xs">
+            <i class="fa-solid fa-trash-can"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- Route, History Limit & Bot -->
+      <div class="panel rounded-2xl p-5 space-y-4">
+        <h2 class="text-xs font-bold text-slate-200 uppercase tracking-wider border-b border-slate-800 pb-2">
+          <i class="fa-solid fa-route text-blue-400 mr-1.5"></i> Каналы, история и бот
+        </h2>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Канал-донор (ссылка или @username)</label>
+            <input v-model="currentProject.source_channel" placeholder="https://t.me/+... или @channel" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono">
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Целевой канал (куда публиковать)</label>
+            <input v-model="currentProject.target_channel" placeholder="@my_target_channel" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Бот-публикатор (ключ из Secrets)</label>
+            <select v-model="currentProject.bot_key" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs">
+              <option v-for="b in config.bots" :key="b.key" :value="b.key">{{ b.name }} ({{ b.key }})</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Сколько постов из истории проверять</label>
+            <input v-model.number="currentProject.history_limit" type="number" min="1" max="200" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-indigo-300">
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Пауза между постами (сек)</label>
+            <input v-model.number="currentProject.delay_sec" type="number" min="1" max="15" step="0.5" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono">
+          </div>
+        </div>
+      </div>
+
+      <!-- Regex Replacements, Stop Words & Spintax Footer -->
+      <div class="panel rounded-2xl p-5 space-y-4">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+          <h2 class="text-xs font-bold text-slate-200 uppercase tracking-wider">
+            <i class="fa-solid fa-code text-emerald-400 mr-1.5"></i> Регулярные выражения, маркеры и подпись
+          </h2>
+          <button @click="addReplacement(currentProject)" class="cursor-pointer text-[11px] px-2.5 py-1 rounded-lg bg-emerald-600/20 text-emerald-400 border border-emerald-500/30">
+            <i class="fa-solid fa-plus"></i> Добавить правило
+          </button>
+        </div>
+
+        <div class="space-y-2">
+          <div v-for="(rule, rIdx) in currentProject.text_replacements" :key="rIdx" class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-2.5 rounded-xl panel-muted">
+            <input v-model="rule.from" placeholder="Что ищем (слово или regex)..." class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono">
+            <input v-model="rule.to" placeholder="На что меняем..." class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono">
+            <label class="flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer px-1.5">
+              <input type="checkbox" v-model="rule.is_regex" class="accent-emerald-500"> Regex
+            </label>
+            <label class="flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer px-1.5" title="Игнорировать регистр">
+              <input type="checkbox" v-model="rule.ignore_case" class="accent-sky-500"> Aa
+            </label>
+            <button @click="removeReplacement(currentProject, rIdx)" class="cursor-pointer px-2 py-1 text-slate-400 hover:text-red-400">
+              <i class="fa-solid fa-trash text-xs"></i>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Маркеры постов, которые НЕ копировать (через запятую, напр. #промо, erid:)</label>
+          <input :value="(currentProject.stop_words || []).join(', ')" @input="updateStopWords(currentProject, $event.target.value)" type="text"
+                 class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs">
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label class="text-xs text-slate-400">Дописываемый текст в конец поста (Footer — поддерживает спинтакс {А|Б})</label>
+            <button @click="previewSpintax" class="cursor-pointer text-[11px] px-2.5 py-1 rounded-lg bg-amber-600/20 text-amber-300 border border-amber-500/30">
+              <i class="fa-solid fa-shuffle"></i> Проверить спинтакс
+            </button>
+          </div>
+          <textarea v-model="currentProject.footer_text" rows="3" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs"></textarea>
+          <div v-if="spintaxPreview" class="mt-2 p-2.5 rounded-xl bg-amber-950/25 border border-amber-500/30 text-xs text-amber-100 whitespace-pre-wrap">{{ spintaxPreview }}</div>
+        </div>
+      </div>
+
+      <!-- Watermarks -->
+      <div class="panel rounded-2xl p-5 space-y-3">
+        <h2 class="text-xs font-bold text-slate-200 uppercase tracking-wider border-b border-slate-800 pb-2">
+          <i class="fa-solid fa-wand-magic-sparkles text-sky-400 mr-1.5"></i> Водяные знаки на фото
+        </h2>
+        <div class="flex flex-wrap gap-6">
+          <label class="flex items-center gap-2 text-xs cursor-pointer">
+            <input type="checkbox" v-model="currentProject.clean_donor_watermark" class="accent-rose-500 w-4 h-4">
+            <span>Удалять чужие водяные знаки донора</span>
+          </label>
+          <label class="flex items-center gap-2 text-xs cursor-pointer">
+            <input type="checkbox" v-model="currentProject.watermark_enabled" class="accent-emerald-500 w-4 h-4">
+            <span>Наносить свой водяной знак</span>
+          </label>
+        </div>
+        <div v-if="currentProject.watermark_enabled" class="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
+          <input v-model="currentProject.watermark_text" placeholder="@teronokot" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-emerald-300">
+          <select v-model="currentProject.watermark_position" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs">
+            <option value="bottom_right">Правый нижний угол</option>
+            <option value="bottom_left">Левый нижний угол</option>
+            <option value="top_right">Правый верхний угол</option>
+            <option value="bottom_center">По центру внизу</option>
+            <option value="center">По центру фото</option>
+          </select>
+          <select v-model="currentProject.watermark_style" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs">
+            <option value="badge">Тёмная плашка (Badge)</option>
+            <option value="bar">Полоса внизу</option>
+            <option value="text">Текст с обводкой</option>
+          </select>
+        </div>
+      </div>
+    </template>
+
+    <!-- CRON & BOTS TAB -->
+    <template v-if="mainTab === 'cron'">
+      <div class="panel rounded-2xl p-5 space-y-4">
+        <h2 class="text-xs font-bold text-indigo-300 uppercase tracking-wider border-b border-slate-800 pb-2">
+          <i class="fa-solid fa-clock mr-1.5"></i> Время ежедневного запуска по Cron
+        </h2>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Час запуска (ваше время)</label>
+            <input v-model.number="config.cron.hour_local" type="number" min="0" max="23" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono">
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Минута</label>
+            <input v-model.number="config.cron.minute_local" type="number" min="0" max="59" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono">
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Ваш часовой пояс (UTC+)</label>
+            <input v-model.number="config.cron.utc_offset" type="number" min="-12" max="14" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono">
+          </div>
+        </div>
+        <div class="p-3 rounded-xl panel-muted text-xs flex items-center justify-between">
+          <span class="text-slate-300">Итоговое расписание в <code class="font-mono text-indigo-300">.github/workflows/sync.yml</code> (UTC):</span>
+          <code class="font-mono font-bold text-emerald-400">{{ computedCronUtc }}</code>
+        </div>
+      </div>
+
+      <div class="panel rounded-2xl p-5 space-y-4">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+          <h2 class="text-xs font-bold text-sky-300 uppercase tracking-wider">
+            <i class="fa-solid fa-robot mr-1.5"></i> Ключи ботов (сами токены хранятся в GitHub Secret BOT_TOKENS_JSON)
+          </h2>
+          <button @click="addNewBot" class="cursor-pointer text-[11px] px-2.5 py-1 rounded-lg bg-sky-600/20 text-sky-300 border border-sky-500/30">
+            <i class="fa-solid fa-plus"></i> Добавить ключ бота
+          </button>
+        </div>
+        <div class="space-y-2">
+          <div v-for="(bot, bIdx) in config.bots" :key="bIdx" class="flex items-center gap-2 p-2.5 rounded-xl panel-muted">
+            <input v-model="bot.key" placeholder="bot_1" class="w-36 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-sky-300">
+            <input v-model="bot.name" placeholder="Название бота" class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs">
+            <button v-if="config.bots.length > 1" @click="deleteBot(bIdx)" class="cursor-pointer px-2 py-1 text-slate-400 hover:text-red-400">
+              <i class="fa-solid fa-trash text-xs"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="lastRun" class="panel rounded-2xl p-5 flex items-center justify-between text-xs">
+        <div>
+          <div class="font-semibold text-white">Последний запуск GitHub Actions</div>
+          <div class="text-slate-400 mt-0.5">Статус: <strong class="text-emerald-400">{{ lastRun.status }}</strong> ({{ lastRun.conclusion || 'в процессе' }}) · {{ lastRun.created_at }}</div>
+        </div>
+        <a :href="lastRun.html_url" target="_blank" class="px-3 py-1.5 rounded-xl bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-600/30">Открыть лог</a>
+      </div>
+    </template>
+
+    <!-- GitHub Connection Modal -->
+    <div v-if="showGhModal" class="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+      <div class="panel max-w-md w-full rounded-2xl p-6 space-y-4 border border-slate-700">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+          <h3 class="text-sm font-bold text-white">Подключение к репозиторию GitHub</h3>
+          <button @click="showGhModal = false" class="text-slate-400 hover:text-white cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="space-y-3 text-xs">
+          <div>
+            <label class="block text-slate-400 mb-1">Репозиторий (owner/repo)</label>
+            <input v-model="gh.repo" placeholder="username/tg-forwarder-core" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono">
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Ветка</label>
+            <input v-model="gh.branch" placeholder="main" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono">
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">GitHub Personal Access Token (хранится только в браузере)</label>
+            <input v-model="gh.token" type="password" placeholder="github_pat_..." class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono">
+          </div>
+          <button @click="saveGhAuth" class="cursor-pointer w-full py-2.5 rounded-xl font-semibold bg-blue-600 hover:bg-blue-500 text-white">Подключить и загрузить</button>
+        </div>
+      </div>
+    </div>
+    </template>
+
+  </div>
+
+  <script>
+    const { createApp, ref, computed, onMounted } = Vue;
+
+    const toBase64Utf8 = (str) => {
+      const bytes = new TextEncoder().encode(str);
+      let bin = '';
+      bytes.forEach(b => bin += String.fromCharCode(b));
+      return btoa(bin);
+    };
+
+    const fromBase64Utf8 = (b64) => {
+      const bin = atob(b64.replace(/\n/g, ''));
+      const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+      return new TextDecoder().decode(bytes);
+    };
+
+    const renderSpintaxLocal = (tpl) => {
+      let res = tpl || '';
+      const rx = /\{([^{}]*)\}/g;
+      for (let i = 0; i < 20; i++) {
+        if (!rx.test(res)) break;
+        res = res.replace(rx, (_, opts) => {
+          const arr = opts.split('|');
+          return arr[Math.floor(Math.random() * arr.length)];
+        });
+      }
+      return res;
+    };
+
+    const ALLOWED_GOOGLE_EMAIL = 'teronokot1@gmail.com';
+
+    const decodeJwtPayload = (token) => {
+      const base64Url = token.split('.')[1];
+      const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+      const jsonStr = fromBase64Utf8(base64);
+      return JSON.parse(jsonStr);
+    };
+
+    createApp({
+      setup() {
+        const allowedEmail = ALLOWED_GOOGLE_EMAIL;
+        const DEFAULT_GOOGLE_CLIENT_ID = '774547365722-fvmullcgslepkh4rs8gnui92ln97hpnm.apps.googleusercontent.com';
+        const googleClientId = ref(localStorage.getItem('tg_hub_google_client_id') || DEFAULT_GOOGLE_CLIENT_ID);
+        const googleUser = ref((() => {
+          try {
+            const raw = JSON.parse(localStorage.getItem('tg_hub_google_user') || 'null');
+            if (raw && raw.email && raw.email.toLowerCase() === ALLOWED_GOOGLE_EMAIL && (!raw.exp || raw.exp * 1000 > Date.now())) {
+              return raw;
+            }
+          } catch {}
+          return null;
+        })());
+        const authError = ref('');
+
+        const gh = ref(JSON.parse(localStorage.getItem('tg_hub_gh') || '{"repo":"","branch":"main","token":""}'));
+        const showGhModal = ref(false);
+        const mainTab = ref('project');
+        const activeProjectTab = ref(0);
+        const loading = ref(false);
+        const saving = ref(false);
+        const triggering = ref(false);
+        const lastRun = ref(null);
+        const spintaxPreview = ref('');
+        const toast = ref({ visible: false, message: '', type: 'success' });
+
+        const config = ref({
+          cron: { hour_local: 9, minute_local: 0, utc_offset: 3, cron_utc: '0 6 * * *' },
+          bots: [{ key: 'bot_1', name: 'Основной бот' }],
+          projects: [{
+            id: 'proj_1', name: 'Проект #1', enabled: true, bot_key: 'bot_1',
+            source_channel: '', target_channel: '', history_limit: 10, delay_sec: 2.0,
+            text_replacements: [], stop_words: ['#промо', '#реклама'], footer_text: '',
+            clean_donor_watermark: false, watermark_clean_mode: 'full', watermark_clean_sensitivity: 'precision',
+            watermark_enabled: false, watermark_text: '@teronokot', watermark_position: 'bottom_right', watermark_style: 'badge'
+          }]
+        });
+
+        const showToast = (message, type = 'success') => {
+          toast.value = { visible: true, message, type };
+          setTimeout(() => { toast.value.visible = false; }, 3500);
+        };
+
+        const ghConnected = computed(() => !!(gh.value.repo && gh.value.token));
+        const currentProject = computed(() => config.value.projects[activeProjectTab.value] || config.value.projects[0]);
+
+        const computedCronUtc = computed(() => {
+          const h = ((Number(config.value.cron.hour_local || 0) - Number(config.value.cron.utc_offset || 0)) % 24 + 24) % 24;
+          const m = Math.max(0, Math.min(59, Number(config.value.cron.minute_local || 0)));
+          return `${m} ${h} * * *`;
+        });
+
+        const ghFetch = async (path, options = {}) => {
+          const url = `https://api.github.com/repos/${gh.value.repo}${path}`;
+          return fetch(url, {
+            ...options,
+            headers: {
+              'Authorization': `Bearer ${gh.value.token}`,
+              'Accept': 'application/vnd.github+json',
+              'Content-Type': 'application/json',
+              ...(options.headers || {})
+            }
+          });
+        };
+
+        const loadFromGithub = async () => {
+          if (!ghConnected.value) { showGhModal.value = true; return; }
+          loading.value = true;
+          try {
+            const res = await ghFetch(`/contents/config.json?ref=${gh.value.branch}`);
+            if (!res.ok) throw new Error('Не удалось загрузить config.json');
+            const file = await res.json();
+            const parsed = JSON.parse(fromBase64Utf8(file.content));
+            if (!parsed.cron) parsed.cron = { hour_local: 9, minute_local: 0, utc_offset: 3, cron_utc: '0 6 * * *' };
+            if (!parsed.bots) parsed.bots = [{ key: 'bot_1', name: 'Основной бот' }];
+            config.value = parsed;
+
+            const runsRes = await ghFetch('/actions/workflows/sync.yml/runs?per_page=1');
+            if (runsRes.ok) {
+              const runsData = await runsRes.json();
+              lastRun.value = (runsData.workflow_runs || [])[0] || null;
+            }
+            showToast('Конфигурация загружена из GitHub');
+          } catch (e) {
+            showToast(e.message, 'error');
+          } finally {
+            loading.value = false;
+          }
+        };
+
+        const upsertGithubFile = async (filePath, newContentStr, commitMsg) => {
+          let sha = undefined;
+          const getRes = await ghFetch(`/contents/${filePath}?ref=${gh.value.branch}`);
+          if (getRes.ok) {
+            const existing = await getRes.json();
+            sha = existing.sha;
+          }
+          const putRes = await ghFetch(`/contents/${filePath}`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              message: commitMsg,
+              content: toBase64Utf8(newContentStr),
+              branch: gh.value.branch,
+              ...(sha ? { sha } : {})
+            })
+          });
+          if (!putRes.ok) {
+            const err = await putRes.json();
+            throw new Error(err.message || `Ошибка записи ${filePath}`);
+          }
+        };
+
+        const saveToGithub = async () => {
+          if (!ghConnected.value) { showGhModal.value = true; return; }
+          saving.value = true;
+          try {
+            config.value.cron.cron_utc = computedCronUtc.value;
+            await upsertGithubFile('config.json', JSON.stringify(config.value, null, 2), 'Update config.json via Web UI');
+
+            const wfRes = await ghFetch(`/contents/.github/workflows/sync.yml?ref=${gh.value.branch}`);
+            if (wfRes.ok) {
+              const wfFile = await wfRes.json();
+              const wfText = fromBase64Utf8(wfFile.content);
+              const updatedWf = wfText.replace(/cron:\s*['"][^'"]+['"]/, `cron: '${computedCronUtc.value}'`);
+              if (updatedWf !== wfText) {
+                await upsertGithubFile('.github/workflows/sync.yml', updatedWf, `Update cron schedule to ${computedCronUtc.value}`);
+              }
+            }
+            showToast('Настройки и cron сохранены в GitHub!');
+          } catch (e) {
+            showToast(e.message, 'error');
+          } finally {
+            saving.value = false;
+          }
+        };
+
+        const triggerWorkflowNow = async () => {
+          if (!ghConnected.value) { showGhModal.value = true; return; }
+          triggering.value = true;
+          try {
+            const res = await ghFetch('/actions/workflows/sync.yml/dispatches', {
+              method: 'POST',
+              body: JSON.stringify({ ref: gh.value.branch })
+            });
+            if (!res.ok) throw new Error('Не удалось запустить workflow');
+            showToast('Синхронизация запущена в GitHub Actions!');
+          } catch (e) {
+            showToast(e.message, 'error');
+          } finally {
+            triggering.value = false;
+          }
+        };
+
+        const saveGhAuth = () => {
+          localStorage.setItem('tg_hub_gh', JSON.stringify(gh.value));
+          showGhModal.value = false;
+          loadFromGithub();
+        };
+
+        const selectProjectTab = (idx) => { mainTab.value = 'project'; activeProjectTab.value = idx; spintaxPreview.value = ''; };
+        const addNewProject = () => {
+          config.value.projects.push({
+            id: 'proj_' + Date.now(),
+            name: 'Проект #' + (config.value.projects.length + 1),
+            enabled: true, bot_key: config.value.bots[0]?.key || 'bot_1',
+            source_channel: '', target_channel: '', history_limit: 10, delay_sec: 2.0,
+            text_replacements: [], stop_words: ['#промо'], footer_text: '',
+            clean_donor_watermark: false, watermark_clean_mode: 'full', watermark_clean_sensitivity: 'precision',
+            watermark_enabled: false, watermark_text: '@teronokot', watermark_position: 'bottom_right', watermark_style: 'badge'
+          });
+          selectProjectTab(config.value.projects.length - 1);
+        };
+        const deleteProject = (idx) => { config.value.projects.splice(idx, 1); activeProjectTab.value = Math.max(0, activeProjectTab.value - 1); };
+        const addReplacement = (p) => p.text_replacements.push({ from: '', to: '', is_regex: false, ignore_case: false });
+        const removeReplacement = (p, idx) => p.text_replacements.splice(idx, 1);
+        const updateStopWords = (p, val) => { p.stop_words = val.split(',').map(s => s.trim()).filter(Boolean); };
+        const addNewBot = () => config.value.bots.push({ key: 'bot_' + (config.value.bots.length + 1), name: 'Новый бот' });
+        const deleteBot = (idx) => config.value.bots.splice(idx, 1);
+        const previewSpintax = () => { spintaxPreview.value = renderSpintaxLocal(currentProject.value.footer_text || '').trim(); };
+
+        const handleGoogleCredential = (response) => {
+          authError.value = '';
+          try {
+            const payload = decodeJwtPayload(response.credential);
+            const email = (payload.email || '').toLowerCase();
+            if (!payload.email_verified || email !== ALLOWED_GOOGLE_EMAIL) {
+              authError.value = `Доступ запрещён для ${payload.email || 'неизвестного аккаунта'}. Разрешён только ${ALLOWED_GOOGLE_EMAIL}.`;
+              return;
+            }
+            const userObj = { email: payload.email, name: payload.name || payload.email, exp: payload.exp };
+            googleUser.value = userObj;
+            localStorage.setItem('tg_hub_google_user', JSON.stringify(userObj));
+            if (ghConnected.value) loadFromGithub();
+          } catch (e) {
+            authError.value = 'Ошибка проверки токена Google: ' + e.message;
+          }
+        };
+
+        const initGoogleSignIn = () => {
+          if (!googleClientId.value.trim()) return;
+          if (!window.google || !window.google.accounts || !window.google.accounts.id) {
+            setTimeout(initGoogleSignIn, 300);
+            return;
+          }
+          const btnEl = document.getElementById('google-signin-btn');
+          if (!btnEl) return;
+          btnEl.innerHTML = '';
+          window.google.accounts.id.initialize({
+            client_id: googleClientId.value.trim(),
+            callback: handleGoogleCredential
+          });
+          window.google.accounts.id.renderButton(btnEl, {
+            theme: 'filled_black',
+            size: 'large',
+            text: 'signin_with',
+            locale: 'ru'
+          });
+        };
+
+        const applyGoogleClientId = () => {
+          localStorage.setItem('tg_hub_google_client_id', googleClientId.value.trim());
+          authError.value = '';
+          initGoogleSignIn();
+        };
+
+        const logoutGoogle = () => {
+          googleUser.value = null;
+          localStorage.removeItem('tg_hub_google_user');
+          setTimeout(initGoogleSignIn, 100);
+        };
+
+        onMounted(() => {
+          if (googleUser.value) {
+            if (ghConnected.value) loadFromGithub();
+          } else {
+            initGoogleSignIn();
+          }
+        });
+
+        return {
+          allowedEmail, googleClientId, googleUser, authError,
+          applyGoogleClientId, logoutGoogle,
+          gh, showGhModal, ghConnected, mainTab, activeProjectTab, config, currentProject,
+          loading, saving, triggering, lastRun, spintaxPreview, toast, computedCronUtc,
+          selectProjectTab, addNewProject, deleteProject, addReplacement, removeReplacement,
+          updateStopWords, addNewBot, deleteBot, previewSpintax,
+          loadFromGithub, saveToGithub, triggerWorkflowNow, saveGhAuth
+        };
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>
