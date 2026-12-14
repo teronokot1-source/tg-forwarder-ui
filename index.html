@@ -448,8 +448,13 @@
         });
 
         const ghFetch = async (path, options = {}) => {
-          const url = `https://api.github.com/repos/${gh.value.repo}${path}`;
+          const method = (options.method || 'GET').toUpperCase();
+          let url = `https://api.github.com/repos/${gh.value.repo}${path}`;
+          if (method === 'GET') {
+            url += (url.includes('?') ? '&' : '?') + `_ts=${Date.now()}`;
+          }
           return fetch(url, {
+            cache: 'no-store',
             ...options,
             headers: {
               'Authorization': `Bearer ${gh.value.token}`,
